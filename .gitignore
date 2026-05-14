@@ -1,0 +1,13 @@
+.DS_Store
+.dev/
+DerivedData/
+.build/
+build/
+TeleFollower.xcodeproj/
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+*.xcresult
+*.moved-aside
+.env
+.env.*
+!.env.example

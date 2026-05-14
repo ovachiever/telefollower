@@ -1,0 +1,42 @@
+name: TeleFollower
+options:
+  minimumXcodeGenVersion: 2.42.0
+  createIntermediateGroups: true
+settings:
+  base:
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    SWIFT_VERSION: "5.0"
+    CLANG_ANALYZER_LOCALIZABILITY_NONLOCALIZED: YES
+targets:
+  TeleFollower:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: TeleFollower
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.erik.telefollower
+        PRODUCT_NAME: TeleFollower
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: TeleFollower
+        INFOPLIST_KEY_NSPrincipalClass: NSApplication
+        INFOPLIST_KEY_NSMainStoryboardFile: ""
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: TeleFollower listens to your microphone so it can follow your spoken script in real time.
+        INFOPLIST_KEY_NSAppleEventsUsageDescription: TeleFollower uses system hotkeys to start and stop listening while you are recording.
+        ENABLE_HARDENED_RUNTIME: YES
+        DEFINES_MODULE: YES
+  TeleFollowerTests:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: TeleFollowerTests
+    dependencies:
+      - target: TeleFollower
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/TeleFollower.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/TeleFollower"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        SWIFT_VERSION: "5.0"
