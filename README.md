@@ -1,6 +1,6 @@
 # TeleFollower
 
-TeleFollower is a native macOS app for script delivery. It displays a script, listens to the speaker, and advances a highlighted cursor only when the aligner has structural or semantic evidence that the speaker has moved through the script.
+TeleFollower is a native macOS app for script delivery. It displays a script, listens to the speaker, and advances a highlighted cursor only when the aligner has structural, lexical, or semantic evidence that the speaker has moved through the script.
 
 The app is designed for recording workflows where another application may also be using the microphone. It reads from the shared macOS input path, streams 16 kHz mono PCM16 audio to Deepgram Nova-3, and keeps presentation mode free of debug UI.
 
@@ -12,12 +12,12 @@ TeleFollower currently includes:
 - Script loading, recent-script persistence, manual cursor relocation, presentation mode, and global hotkeys.
 - Local microphone capture with conservative VAD and downsampling to 16 kHz PCM16.
 - Deepgram Nova-3 WebSocket transcription client with interim/final transcript handling, keepalive, reconnect, and keyterm prompting.
-- OpenAI Responses preprocessing path for structured script annotation and OpenAI embeddings for sentence vectors.
-- Content-hash preprocessing cache under Application Support.
+- Local deterministic script preprocessing with content-hash cache under Application Support.
 - Group-aware alignment engine with explicit `TRACKING`, `GROUP_INTERIOR`, `PARKED`, `SEARCHING`, `JUMPING`, and `RECOVERING` states.
-- XCTest coverage for the critical group-alignment rules.
+- Automatic off-script hold and ahead-of-cursor lexical recovery when the speaker returns after skipped script.
+- XCTest coverage for the critical alignment and markdown-import rules.
 
-Runtime cloud paths require valid API keys and microphone permission. Without OpenAI credentials, preprocessing falls back to deterministic local segmentation and lexical alignment with a visible degraded status. Without Deepgram credentials, live listening does not start.
+Live listening requires a valid Deepgram key and microphone permission. Without Deepgram credentials, live listening does not start. OpenAI credentials are optional for cloud-backed paths that use embeddings.
 
 ## Requirements
 
@@ -25,7 +25,7 @@ Runtime cloud paths require valid API keys and microphone permission. Without Op
 - Xcode 26 or newer
 - XcodeGen
 - Deepgram API key
-- OpenAI API key
+- OpenAI API key, optional
 
 Install XcodeGen with Homebrew if needed:
 
@@ -51,7 +51,9 @@ xcodebuild -project TeleFollower.xcodeproj -scheme TeleFollower -destination 'pl
 
 ## Run
 
-Set credentials in the environment before launching from a terminal, or enter them in the app settings window.
+Enter credentials in the app settings window. They are stored locally at `~/Library/Application Support/TeleFollower/Credentials.json` with user-only file permissions, which avoids repeated Keychain prompts in debug builds. Deepgram is required for listening; OpenAI is optional.
+
+Environment variables are also supported before launching from a terminal:
 
 ```sh
 export DEEPGRAM_API_KEY='...'

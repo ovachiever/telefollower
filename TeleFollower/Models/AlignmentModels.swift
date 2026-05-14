@@ -51,6 +51,11 @@ enum AlignmentTuning {
     static let fullWeightConfidence = 0.90
     static let forwardWindowWords = 32
     static let backwardWindowWords = 20
+    static let jumpMinimumWords = 3
+    static let jumpMaximumTranscriptWords = 12
+    static let jumpScoreThreshold = 0.74
+    static let jumpMargin = 0.10
+    static let jumpWindowSlack = 2
     static let parkedAfterSeconds: TimeInterval = 3.0
     static let searchingAfterSeconds: TimeInterval = 5.0
     static let semanticJumpMinimumWords = 15

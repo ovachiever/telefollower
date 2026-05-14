@@ -52,17 +52,3 @@ struct TranscriptionEvent: Identifiable, Codable, Hashable {
         words.map(\.normalized).filter { !$0.isEmpty }.joined(separator: " ")
     }
 }
-
-struct TangentCapture: Identifiable, Codable, Hashable {
-    var id: UUID
-    var startedAt: Date
-    var endedAt: Date?
-    var transcript: String
-
-    init(id: UUID = UUID(), startedAt: Date = Date(), endedAt: Date? = nil, transcript: String = "") {
-        self.id = id
-        self.startedAt = startedAt
-        self.endedAt = endedAt
-        self.transcript = transcript
-    }
-}

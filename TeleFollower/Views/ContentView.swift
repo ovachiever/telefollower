@@ -16,14 +16,18 @@ struct ContentView: View {
                     Divider()
                 }
 
-                ScriptTextView(
-                    text: model.scriptText,
-                    script: model.structuralScript,
-                    cursor: model.cursor,
-                    settings: model.settings,
-                    presentationMode: model.runtime.presentationMode,
-                    onWordClick: model.relocateCursor(to:)
-                )
+                if model.isEditingScript || model.structuralScript == nil {
+                    ScriptEditorView(model: model)
+                } else {
+                    ScriptTextView(
+                        text: model.scriptText,
+                        script: model.structuralScript,
+                        cursor: model.cursor,
+                        settings: model.settings,
+                        presentationMode: model.runtime.presentationMode,
+                        onWordClick: model.relocateCursor(to:)
+                    )
+                }
             }
 
             if !model.runtime.presentationMode {
@@ -44,25 +48,45 @@ private struct TopBar: View {
     var body: some View {
         HStack(spacing: 10) {
             Button {
+                model.newScript()
+            } label: {
+                Label("New", systemImage: "doc")
+            }
+
+            Button {
                 model.openScriptPanel()
             } label: {
                 Label("Open", systemImage: "doc.badge.plus")
             }
 
             Button {
+                Task { await model.pasteScriptFromClipboard() }
+            } label: {
+                Label("Paste", systemImage: "doc.on.clipboard")
+            }
+
+            if model.isEditingScript {
+                Button {
+                    Task { await model.commitDraftScript() }
+                } label: {
+                    Label(model.isProcessingScript ? "Preparing" : "Use Script", systemImage: "checkmark.circle")
+                }
+                .disabled(!model.canProcessDraft)
+            } else {
+                Button {
+                    model.editCurrentScript()
+                } label: {
+                    Label("Edit", systemImage: "pencil")
+                }
+            }
+
+            Button {
                 model.toggleListening()
             } label: {
-                Label(model.runtime.listening ? "Stop" : "Listen", systemImage: model.runtime.listening ? "stop.fill" : "mic.fill")
+                Label(model.micButtonTitle, systemImage: model.runtime.listening ? "stop.fill" : "mic.fill")
             }
             .keyboardShortcut(.space, modifiers: [.command, .option])
-
-            Toggle(isOn: Binding(
-                get: { model.runtime.tangentMode },
-                set: { _ in model.toggleTangentMode() }
-            )) {
-                Label("Tangent", systemImage: "pause.circle")
-            }
-            .toggleStyle(.button)
+            .disabled(!model.runtime.listening && !model.canStartMic)
 
             Button {
                 model.togglePresentationMode()
@@ -73,7 +97,7 @@ private struct TopBar: View {
             Spacer()
 
             StatusPill(title: model.runtime.alignment, color: alignmentColor(model.runtime.alignment))
-            StatusPill(title: model.runtime.transcription, color: model.runtime.listening ? .green : .secondary)
+            StatusPill(title: model.runtime.transcription, color: micColor(model.runtime.listenState))
 
             Button {
                 model.showSettings = true
@@ -84,6 +108,21 @@ private struct TopBar: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+    }
+
+    private func micColor(_ state: ListenState) -> Color {
+        switch state {
+        case .idle:
+            return .secondary
+        case .starting, .connecting:
+            return .orange
+        case .ready:
+            return .blue
+        case .streamingAudio, .hearingSpeech:
+            return .green
+        case .error:
+            return .red
+        }
     }
 
     private func alignmentColor(_ mode: String) -> Color {
@@ -104,6 +143,51 @@ private struct TopBar: View {
     }
 }
 
+private struct ScriptEditorView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Text("Script")
+                    .font(.headline)
+                Spacer()
+                Button {
+                    Task { await model.pasteScriptFromClipboard() }
+                } label: {
+                    Label("Paste", systemImage: "doc.on.clipboard")
+                }
+                Button {
+                    Task { await model.commitDraftScript() }
+                } label: {
+                    Label(model.isProcessingScript ? "Preparing" : "Use Script", systemImage: "checkmark.circle")
+                }
+                .disabled(!model.canProcessDraft)
+            }
+
+            TextEditor(text: $model.draftScriptText)
+                .font(.system(size: 18, weight: .regular, design: .default))
+                .scrollContentBackground(.hidden)
+                .background(Color(nsColor: .textBackgroundColor))
+                .onChange(of: model.draftScriptText) {
+                    model.draftScriptDidChange()
+                }
+                .overlay(alignment: .topLeading) {
+                    if model.draftScriptText.isEmpty {
+                        Text("Script text")
+                            .foregroundStyle(.secondary)
+                            .font(.system(size: 18))
+                            .padding(.top, 8)
+                            .padding(.leading, 5)
+                            .allowsHitTesting(false)
+                    }
+                }
+        }
+        .padding(14)
+        .background(Color(nsColor: .textBackgroundColor))
+    }
+}
+
 private struct Sidebar: View {
     @ObservedObject var model: AppModel
 
@@ -115,31 +199,24 @@ private struct Sidebar: View {
                 .padding(.top, 12)
 
             List(model.library.recents) { recent in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(recent.title)
-                        .font(.callout)
-                        .lineLimit(1)
-                    Text(recent.lastOpenedAt.formatted(date: .abbreviated, time: .shortened))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                Button {
+                    model.openRecent(recent)
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(recent.title)
+                            .font(.callout)
+                            .lineLimit(1)
+                        Text(recent.lastOpenedAt.formatted(date: .abbreviated, time: .shortened))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .padding(.vertical, 4)
             }
             .listStyle(.sidebar)
-
-            if !model.tangentCaptures.isEmpty {
-                Divider()
-                Text("Tangents")
-                    .font(.headline)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 12)
-                List(model.tangentCaptures) { tangent in
-                    Text(tangent.transcript)
-                        .font(.caption)
-                        .lineLimit(4)
-                        .padding(.vertical, 4)
-                }
-            }
         }
         .frame(width: 230)
     }

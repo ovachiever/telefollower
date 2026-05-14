@@ -33,7 +33,7 @@ struct SettingsView: View {
             }
 
             Section("Audio") {
-                Slider(value: $model.settings.vadThreshold, in: 0.001...0.05) {
+                Slider(value: $model.settings.vadThreshold, in: 0.0005...0.03) {
                     Text("VAD Threshold")
                 }
                 Stepper(
@@ -47,7 +47,7 @@ struct SettingsView: View {
             Section("Models") {
                 TextField("Deepgram model", text: $model.settings.deepgramModel)
                 TextField("Language", text: $model.settings.language)
-                TextField("LLM model", text: $model.settings.openAIModel)
+                TextField("Script model", text: $model.settings.openAIModel)
                 TextField("Embedding model", text: $model.settings.embeddingModel)
             }
 

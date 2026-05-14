@@ -22,4 +22,8 @@ enum AppPaths {
     static var settingsFile: URL {
         applicationSupport.appendingPathComponent("Settings.json")
     }
+
+    static var credentialsFile: URL {
+        applicationSupport.appendingPathComponent("Credentials.json")
+    }
 }

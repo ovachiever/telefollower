@@ -14,7 +14,9 @@ The client sends keepalive control messages and reconnects after transient failu
 
 `ScriptProcessor` keys preprocessing by SHA-256 of the script body. Cached structural scripts are stored under Application Support.
 
-When `OPENAI_API_KEY` is available, `OpenAIClient` sends the script through the Responses API and requests structured JSON describing:
+The app's default loading path uses `HeuristicScriptAnnotator` for fast local sentence ranges, parenthetical groups, repeated-marker groups, anchors, and keyterms. `ScriptProcessor` caches the resulting structural script by content hash.
+
+`OpenAIClient` is available for cloud-backed structured annotation and can request JSON describing:
 
 - sentence ranges
 - structural groups
@@ -24,9 +26,7 @@ When `OPENAI_API_KEY` is available, `OpenAIClient` sends the script through the 
 - optional parentheticals
 - anchors and keyterms
 
-Sentence embeddings are computed with the configured embedding model and attached to each structural sentence.
-
-When OpenAI preprocessing is unavailable or unusable, `HeuristicScriptAnnotator` produces local sentence ranges, parenthetical groups, repeated-marker groups, anchors, and keyterms. This mode is explicit in runtime status.
+Sentence embeddings can be computed with the configured embedding model and attached to each structural sentence. Semantic recovery only runs when those sentence embeddings exist.
 
 ## Alignment
 
@@ -41,11 +41,13 @@ The state machine includes:
 - `JUMPING`
 - `RECOVERING`
 
-Lexical matching uses a Needleman-Wunsch style dynamic-programming score over the immediate forward region. Exact matches, stems, and phonetic approximations are weighted by Deepgram confidence. Transcript insertions are cheap because tangents are expected; script deletions are allowed but more expensive.
+Lexical matching uses a Needleman-Wunsch style dynamic-programming score over the immediate forward region. Exact matches, stems, and phonetic approximations are weighted by Deepgram confidence. Transcript insertions are cheap because off-script speech is expected; script deletions are allowed but more expensive.
+
+When local tracking fails, the engine parks immediately and keeps looking for a phrase-level match ahead of the cursor. This lets the cursor resume after off-script speech or skipped script without a manual mode.
 
 Group movement is gated by structural rules. Repeated markers such as `through` do not advance the cursor unless the item's distinguishing content is present. Exiting a group requires content from the suffix after the group.
 
-Semantic matching is available when sentence embeddings exist and a phrase-length live transcript window has an embedding. Far jumps require score and margin thresholds before the cursor relocates. Recovery requires confirming lexical evidence before normal tracking resumes.
+Semantic matching is available when sentence embeddings exist and a phrase-length live transcript window has an embedding. Semantic jumps require score and margin thresholds before the cursor relocates. Recovery requires confirming lexical evidence before normal tracking resumes.
 
 ## Rendering
 
@@ -61,4 +63,4 @@ Runtime settings, recent scripts, and cached preprocessing artifacts are stored 
 ~/Library/Application Support/TeleFollower/
 ```
 
-Credentials are read from the macOS Keychain first and environment variables second.
+Credentials are read from the private Application Support credentials file first, then environment variables. The app does not read from macOS Keychain.

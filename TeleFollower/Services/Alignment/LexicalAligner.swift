@@ -8,6 +8,12 @@ struct LexicalAlignmentResult: Hashable {
 }
 
 enum LexicalAligner {
+    private struct JumpCandidate {
+        var startWordIndex: Int
+        var endWordIndex: Int
+        var result: LexicalAlignmentResult
+    }
+
     static func bestForwardMatch(
         transcriptWords: [TranscriptWord],
         scriptWords: [ScriptWord],
@@ -38,6 +44,76 @@ enum LexicalAligner {
         }
         guard let best, best.score >= 0.62, best.matchedCount >= min(3, transcript.count) else { return nil }
         return best
+    }
+
+    static func bestJumpMatch(
+        transcriptWords: [TranscriptWord],
+        scriptWords: [ScriptWord],
+        cursorWordIndex: Int
+    ) -> LexicalAlignmentResult? {
+        let transcript = transcriptWords
+            .filter { $0.confidence >= AlignmentTuning.minimumUsefulWordConfidence }
+            .filter { !$0.normalized.isEmpty }
+        guard transcript.count >= AlignmentTuning.jumpMinimumWords else { return nil }
+        guard let firstScriptIndex = scriptWords.firstIndex(where: { $0.id > cursorWordIndex }) else { return nil }
+
+        let transcriptSlices = transcriptSuffixes(
+            transcript,
+            minimumLength: AlignmentTuning.jumpMinimumWords,
+            maximumLength: AlignmentTuning.jumpMaximumTranscriptWords
+        )
+        guard !transcriptSlices.isEmpty else { return nil }
+
+        var candidates: [JumpCandidate] = []
+        for transcriptSlice in transcriptSlices {
+            let minimumWindowLength = transcriptSlice.count
+            let maximumWindowLength = min(
+                transcriptSlice.count + AlignmentTuning.jumpWindowSlack,
+                scriptWords.count - firstScriptIndex
+            )
+            guard maximumWindowLength >= minimumWindowLength else { continue }
+
+            for scriptStart in candidateScriptStarts(for: transcriptSlice, scriptWords: scriptWords, firstScriptIndex: firstScriptIndex) {
+                for windowLength in minimumWindowLength...maximumWindowLength {
+                    guard scriptStart + windowLength <= scriptWords.count else { continue }
+                    let scriptSlice = Array(scriptWords[scriptStart..<(scriptStart + windowLength)])
+                    let score = sequenceScore(transcript: transcriptSlice, script: scriptSlice)
+                    let normalized = score / Double(max(1, scriptSlice.count))
+                    let exactMatches = matchedTokenCount(transcript: transcriptSlice, script: scriptSlice)
+                    guard exactMatches >= requiredExactMatches(for: transcriptSlice) else { continue }
+                    guard hasEnoughDistinctiveEvidence(transcript: transcriptSlice, script: scriptSlice, exactMatches: exactMatches) else { continue }
+
+                    candidates.append(JumpCandidate(
+                        startWordIndex: scriptSlice.first?.id ?? cursorWordIndex,
+                        endWordIndex: scriptSlice.last?.id ?? cursorWordIndex,
+                        result: LexicalAlignmentResult(
+                            matchedScriptWordIndex: scriptSlice.last?.id ?? cursorWordIndex,
+                            score: normalized,
+                            matchedCount: exactMatches,
+                            reason: "ahead phrase score \(String(format: "%.2f", normalized))"
+                        )
+                    ))
+                }
+            }
+        }
+
+        let sorted = candidates
+            .filter { $0.result.score >= AlignmentTuning.jumpScoreThreshold }
+            .sorted {
+                if $0.result.score == $1.result.score {
+                    if $0.result.matchedCount == $1.result.matchedCount {
+                        return $0.startWordIndex < $1.startWordIndex
+                    }
+                    return $0.result.matchedCount > $1.result.matchedCount
+                }
+                return $0.result.score > $1.result.score
+            }
+        guard let best = sorted.first else { return nil }
+        if let runnerUp = sorted.first(where: { !rangesOverlap($0, best) }),
+           best.result.score - runnerUp.result.score < AlignmentTuning.jumpMargin {
+            return nil
+        }
+        return best.result
     }
 
     static func recoveryMatch(
@@ -132,6 +208,74 @@ enum LexicalAligner {
             }
         }
         return matches
+    }
+
+    private static func transcriptSuffixes(
+        _ transcript: [TranscriptWord],
+        minimumLength: Int,
+        maximumLength: Int
+    ) -> [[TranscriptWord]] {
+        let cappedMaximum = min(maximumLength, transcript.count)
+        guard cappedMaximum >= minimumLength else { return [] }
+        return (minimumLength...cappedMaximum).map { length in
+            Array(transcript.suffix(length))
+        }
+    }
+
+    private static func candidateScriptStarts(
+        for transcript: [TranscriptWord],
+        scriptWords: [ScriptWord],
+        firstScriptIndex: Int
+    ) -> [Int] {
+        guard let firstToken = transcript.first?.normalized, !firstToken.isEmpty else { return [] }
+        var starts = Set<Int>()
+        for scriptIndex in firstScriptIndex..<scriptWords.count where scriptWords[scriptIndex].normalized == firstToken {
+            starts.insert(scriptIndex)
+        }
+        if starts.isEmpty, transcript.count >= 4 {
+            let secondToken = transcript[1].normalized
+            for scriptIndex in firstScriptIndex..<scriptWords.count where scriptWords[scriptIndex].normalized == secondToken {
+                starts.insert(max(firstScriptIndex, scriptIndex - 1))
+            }
+        }
+        return starts.sorted()
+    }
+
+    private static func requiredExactMatches(for transcript: [TranscriptWord]) -> Int {
+        transcript.count <= 3 ? transcript.count : min(4, transcript.count)
+    }
+
+    private static func hasEnoughDistinctiveEvidence(
+        transcript: [TranscriptWord],
+        script: [ScriptWord],
+        exactMatches: Int
+    ) -> Bool {
+        let transcriptTokens = transcript.map(\.normalized)
+        let meaningfulTranscript = transcriptTokens.filter(isMeaningfulJumpToken)
+        guard !meaningfulTranscript.isEmpty else {
+            return exactMatches >= max(5, requiredExactMatches(for: transcript))
+        }
+        let meaningfulMatches = matchedTokenCount(
+            transcriptTokens: meaningfulTranscript,
+            scriptTokens: script.map(\.normalized).filter(isMeaningfulJumpToken)
+        )
+        return meaningfulMatches >= min(2, meaningfulTranscript.count)
+    }
+
+    private static func isMeaningfulJumpToken(_ token: String) -> Bool {
+        guard token.count >= 4 else { return false }
+        let stopwords: Set<String> = [
+            "about", "after", "again", "also", "because", "been", "being", "from", "have",
+            "here", "into", "just", "like", "more", "much", "next", "only", "over", "same",
+            "some", "such", "than", "that", "their", "then", "there", "these", "they",
+            "this", "through", "very", "were", "what", "when", "where", "which", "with",
+            "would", "your"
+        ]
+        return !stopwords.contains(token)
+    }
+
+    private static func rangesOverlap(_ lhs: JumpCandidate, _ rhs: JumpCandidate) -> Bool {
+        lhs.startWordIndex <= rhs.endWordIndex && rhs.startWordIndex <= lhs.endWordIndex
     }
 
     private static func confidenceWeight(_ confidence: Double) -> Double {

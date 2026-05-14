@@ -21,7 +21,6 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: TeleFollower
         INFOPLIST_KEY_NSPrincipalClass: NSApplication
-        INFOPLIST_KEY_NSMainStoryboardFile: ""
         INFOPLIST_KEY_NSMicrophoneUsageDescription: TeleFollower listens to your microphone so it can follow your spoken script in real time.
         INFOPLIST_KEY_NSAppleEventsUsageDescription: TeleFollower uses system hotkeys to start and stop listening while you are recording.
         ENABLE_HARDENED_RUNTIME: YES

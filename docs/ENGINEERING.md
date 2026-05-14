@@ -5,10 +5,10 @@
 ```text
 TeleFollower/App/                  app entry point, model, global hotkeys
 TeleFollower/Models/               structural script, cursor, settings, transcript models
-TeleFollower/Services/API/         OpenAI client and script preprocessing
+TeleFollower/Services/API/         script preprocessing and optional OpenAI client
 TeleFollower/Services/Alignment/   lexical, semantic, and state-machine alignment
 TeleFollower/Services/Audio/       microphone capture and Deepgram streaming
-TeleFollower/Services/Persistence/ storage, hashing, keychain access, text normalization
+TeleFollower/Services/Persistence/ storage, hashing, credentials, text normalization
 TeleFollower/Views/                SwiftUI/AppKit presentation layer
 TeleFollowerTests/                 XCTest coverage
 ```
@@ -34,6 +34,8 @@ The current tests focus on alignment invariants that are easy to regress:
 - skipping inside a group is allowed only when the jumped-to item is verified
 - group exit requires suffix content
 - low-confidence transcript words do not advance the cursor
+- off-script speech parks without advancing and can recover ahead after skipped script
+- markdown imports keep spoken text while stripping non-spoken formatting
 
 ## Alignment Contract
 
@@ -44,7 +46,8 @@ The aligner must preserve these invariants:
 - Enumerations advance on distinguishing content, not repeated markers.
 - Optional parenthetical text can be skipped.
 - Backward movement is limited to the tight reread window.
-- Far jumps require phrase-length semantic evidence and recovery confirmation.
+- Ahead jumps require phrase-level lexical evidence with score and margin checks.
+- Semantic jumps require sentence embeddings, phrase-length transcript evidence, and recovery confirmation.
 - Uncertain speech holds the cursor.
 
 ## Generated And Local Files
@@ -55,7 +58,7 @@ Local-only material belongs under `.dev/`. Generated project files, derived data
 
 Do not commit API keys or logs containing credentials. The runtime credential lookup order is:
 
-1. macOS Keychain
+1. `~/Library/Application Support/TeleFollower/Credentials.json`
 2. environment variables
 
 `.env.example` documents required keys without values.

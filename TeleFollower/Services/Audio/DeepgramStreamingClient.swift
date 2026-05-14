@@ -31,12 +31,14 @@ final class DeepgramStreamingClient: NSObject {
         connect()
     }
 
-    func sendAudio(_ data: Data) {
-        guard let task, task.state == .running else { return }
+    @discardableResult
+    func sendAudio(_ data: Data) -> Bool {
+        guard let task, task.state == .running else { return false }
         task.send(.data(data)) { [weak self] error in
             guard let self, let error else { return }
             self.delegate?.deepgramClient(self, didFail: error)
         }
+        return true
     }
 
     func stop() {
@@ -112,7 +114,7 @@ final class DeepgramStreamingClient: NSObject {
                 delegate?.deepgramClient(self, didReceive: event)
             }
         case "Metadata":
-            delegate?.deepgramClient(self, didChangeStatus: "Deepgram metadata received")
+            delegate?.deepgramClient(self, didChangeStatus: "Deepgram stream configured")
         case "SpeechStarted":
             delegate?.deepgramClient(self, didChangeStatus: "Speech started")
         case "UtteranceEnd":
@@ -152,7 +154,7 @@ extension DeepgramStreamingClient: URLSessionWebSocketDelegate {
         didOpenWithProtocol protocol: String?
     ) {
         reconnectAttempt = 0
-        delegate?.deepgramClient(self, didChangeStatus: "Listening")
+        delegate?.deepgramClient(self, didChangeStatus: "Deepgram stream ready")
     }
 
     func urlSession(

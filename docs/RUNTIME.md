@@ -25,7 +25,7 @@ Runtime settings:
 
 ## OpenAI
 
-Required for cloud-backed script preprocessing and sentence embeddings.
+Optional for cloud-backed paths that use script models or sentence embeddings. Core script loading currently uses local deterministic preprocessing.
 
 Environment variable:
 
@@ -35,20 +35,28 @@ OPENAI_API_KEY
 
 Default settings:
 
-- preprocessing model: `gpt-4.1`
+- preprocessing model: `gpt-5.5`
 - embedding model: `text-embedding-3-small`
 
-If OpenAI is unavailable, the app uses local deterministic segmentation and reports degraded mode in the status area.
+Without OpenAI credentials, the app still loads scripts and follows them with local preprocessing and lexical alignment.
 
 ## Credentials
 
-Credentials can be entered through app settings or supplied by environment variables. Launch the app binary directly from the configured shell when using environment variables:
+Credentials entered through app settings are stored in:
+
+```text
+~/Library/Application Support/TeleFollower/Credentials.json
+```
+
+The file is written with user-only permissions so debug builds do not trigger Keychain prompts. Environment variables are still supported. Launch the app binary directly from the configured shell when using environment variables:
 
 ```sh
 export DEEPGRAM_API_KEY='...'
 export OPENAI_API_KEY='...'
 ~/Library/Developer/Xcode/DerivedData/TeleFollower-*/Build/Products/Debug/TeleFollower.app/Contents/MacOS/TeleFollower
 ```
+
+The app does not read credentials from macOS Keychain.
 
 ## Permissions
 

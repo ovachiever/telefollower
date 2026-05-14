@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import UniformTypeIdentifiers
 
 @MainActor
 final class AppModel: ObservableObject {
@@ -7,10 +8,12 @@ final class AppModel: ObservableObject {
     @Published var library: ScriptLibrary
     @Published var runtime = RuntimeStatus()
     @Published var scriptText = ""
+    @Published var draftScriptText = ""
+    @Published var isEditingScript = true
+    @Published var isProcessingScript = false
     @Published var structuralScript: StructuralScript?
     @Published var cursor = StructuralCursor.start
     @Published var transcriptLines: [String] = []
-    @Published var tangentCaptures: [TangentCapture] = []
     @Published var lastDecision: AlignmentDecision?
     @Published var showSettings = false
 
@@ -23,29 +26,72 @@ final class AppModel: ObservableObject {
     private var alignmentEngine: AlignmentEngine?
     private var hotkeyManager: GlobalHotkeyManager?
     private var rollingFinalWords: [TranscriptWord] = []
-    private var activeTangent: TangentCapture?
     private var currentFileURL: URL?
     private var liveEmbeddingTask: Task<[Double]?, Never>?
+    private var hasSentAudioInCurrentRun = false
+    private static let scriptContentTypes: [UTType] = {
+        var types: [UTType] = [.plainText, .text, .utf8PlainText]
+        if let markdown = UTType(filenameExtension: "md") {
+            types.append(markdown)
+        }
+        if let markdown = UTType(filenameExtension: "markdown") {
+            types.append(markdown)
+        }
+        return types
+    }()
+
+    var canProcessDraft: Bool {
+        !isProcessingScript && !draftScriptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var canStartMic: Bool {
+        !isProcessingScript && (structuralScript != nil || canProcessDraft)
+    }
+
+    var micButtonTitle: String {
+        runtime.listening ? "Stop" : "Start"
+    }
 
     init() {
-        let loadedSettings = settingsStore.load(default: AppSettings())
+        let storedSettings = settingsStore.load(default: AppSettings())
+        var loadedSettings = storedSettings
+        loadedSettings.applyUsabilityMigrations()
         self.settings = loadedSettings
         self.library = libraryStore.load(default: ScriptLibrary())
         self.audioEngine = AudioCaptureEngine(settings: loadedSettings)
         audioEngine.delegate = self
         deepgramClient.delegate = self
+        if loadedSettings != storedSettings {
+            try? settingsStore.save(loadedSettings)
+        }
         installHotkeys()
+    }
+
+    func newScript() {
+        stopListening()
+        scriptText = ""
+        draftScriptText = ""
+        structuralScript = nil
+        alignmentEngine = nil
+        currentFileURL = nil
+        cursor = .start
+        transcriptLines.removeAll()
+        lastDecision = nil
+        runtime.preprocessing = "No script"
+        runtime.degradedReason = nil
+        runtime.lastError = nil
+        isEditingScript = true
     }
 
     func openScriptPanel() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.plainText, .text]
+        panel.allowedContentTypes = Self.scriptContentTypes
         panel.allowsMultipleSelection = false
         panel.begin { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
             Task { @MainActor in
                 do {
-                    let text = try String(contentsOf: url, encoding: .utf8)
+                    let text = try self?.scriptText(from: url) ?? ""
                     await self?.loadScript(text, fileURL: url)
                 } catch {
                     self?.runtime.lastError = error.localizedDescription
@@ -56,13 +102,14 @@ final class AppModel: ObservableObject {
 
     func saveScriptPanel() {
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [.plainText]
+        panel.allowedContentTypes = Self.scriptContentTypes
         panel.nameFieldStringValue = currentFileURL?.lastPathComponent ?? "Script.txt"
         panel.begin { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
             Task { @MainActor in
                 do {
-                    try self?.scriptText.write(to: url, atomically: true, encoding: .utf8)
+                    let text = self?.isEditingScript == true ? self?.draftScriptText : self?.scriptText
+                    try text?.write(to: url, atomically: true, encoding: .utf8)
                     self?.currentFileURL = url
                 } catch {
                     self?.runtime.lastError = error.localizedDescription
@@ -71,56 +118,128 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func pasteScriptFromClipboard() async {
+        guard let text = NSPasteboard.general.string(forType: .string),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            runtime.lastError = "Clipboard does not contain script text."
+            return
+        }
+        await loadScript(text, fileURL: nil)
+    }
+
+    func editCurrentScript() {
+        stopListening()
+        draftScriptText = scriptText
+        isEditingScript = true
+        runtime.preprocessing = scriptText.isEmpty ? "No script" : "Editing script"
+        runtime.degradedReason = nil
+        runtime.lastError = nil
+    }
+
+    func draftScriptDidChange() {
+        guard isEditingScript else { return }
+        runtime.preprocessing = draftScriptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "No script" : "Editing script"
+        runtime.degradedReason = nil
+        runtime.lastError = nil
+    }
+
+    func commitDraftScript() async {
+        guard canProcessDraft else {
+            runtime.lastError = "Script is empty."
+            return
+        }
+        await loadScript(draftScriptText, fileURL: currentFileURL)
+    }
+
+    func openRecent(_ recent: RecentScript) {
+        guard let fileURL = recent.fileURL else {
+            runtime.lastError = "Recent script has no file path."
+            return
+        }
+        Task { @MainActor in
+            do {
+                let text = try scriptText(from: fileURL)
+                await loadScript(text, fileURL: fileURL)
+            } catch {
+                runtime.lastError = "Could not open \(fileURL.lastPathComponent): \(error.localizedDescription)"
+            }
+        }
+    }
+
     func loadScript(_ text: String, fileURL: URL? = nil) async {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            runtime.lastError = "Script is empty."
+            return
+        }
         stopListening()
         scriptText = text
+        draftScriptText = text
         currentFileURL = fileURL
         cursor = .start
         lastDecision = nil
         transcriptLines.removeAll()
-        tangentCaptures.removeAll()
-        runtime.preprocessing = "Preprocessing script"
+        isEditingScript = false
+        isProcessingScript = true
+        runtime.preprocessing = "Preparing script"
         runtime.degradedReason = nil
-        let script = await processor.process(script: text, settings: settings)
+        runtime.lastError = nil
+        let script = processor.processFast(script: text)
         structuralScript = script
         alignmentEngine = AlignmentEngine(script: script)
         cursor = alignmentEngine?.cursor ?? .start
         runtime.preprocessing = "Ready: \(script.sentences.count) sentences, \(script.groups.count) groups"
         runtime.degradedReason = script.degradedReason
+        isProcessingScript = false
         updateLibrary(script: script, fileURL: fileURL)
     }
 
     func toggleListening() {
-        runtime.listening ? stopListening() : startListening()
+        if runtime.listening {
+            stopListening()
+        } else {
+            Task { await startListening() }
+        }
     }
 
-    func startListening() {
+    func startListening() async {
+        if isEditingScript || structuralScript == nil {
+            await commitDraftScript()
+        }
+        guard !isProcessingScript else {
+            return
+        }
         guard let script = structuralScript else {
-            runtime.lastError = "Load a script before listening."
+            runtime.lastError = "Load or paste a script before starting the mic."
             return
         }
         guard let deepgramKey = credentials.value(for: .deepgramAPIKey) else {
             runtime.lastError = "DEEPGRAM_API_KEY is missing."
             return
         }
-        Task {
+        runtime.listenState = .starting
+        runtime.transcription = "Requesting mic access"
+        runtime.lastError = nil
+        hasSentAudioInCurrentRun = false
+        Task { @MainActor in
             let granted = await audioEngine.requestPermission()
-            await MainActor.run {
-                guard granted else {
-                    runtime.lastError = "Microphone permission was denied."
-                    return
-                }
-                do {
-                    audioEngine.update(settings: settings)
-                    deepgramClient.start(apiKey: deepgramKey, settings: settings, keyterms: script.keyterms)
-                    try audioEngine.start()
-                    runtime.listening = true
-                    runtime.transcription = "Connecting"
-                    runtime.lastError = nil
-                } catch {
-                    runtime.lastError = error.localizedDescription
-                    runtime.listening = false
-                }
+            guard runtime.listenState == .starting else { return }
+            guard granted else {
+                runtime.listenState = .idle
+                runtime.transcription = "Mic off"
+                runtime.lastError = "Microphone permission was denied."
+                return
+            }
+            do {
+                runtime.listenState = .connecting
+                runtime.transcription = "Opening Deepgram stream"
+                audioEngine.update(settings: settings)
+                deepgramClient.start(apiKey: deepgramKey, settings: settings, keyterms: script.keyterms)
+                try audioEngine.start()
+            } catch {
+                deepgramClient.stop()
+                runtime.lastError = error.localizedDescription
+                runtime.listenState = .error
+                runtime.transcription = "Mic failed"
             }
         }
     }
@@ -128,19 +247,10 @@ final class AppModel: ObservableObject {
     func stopListening() {
         audioEngine.stop()
         deepgramClient.stop()
-        runtime.listening = false
-        runtime.transcription = "Idle"
-        activeTangent = nil
+        runtime.listenState = .idle
+        runtime.transcription = "Mic off"
         liveEmbeddingTask?.cancel()
-    }
-
-    func toggleTangentMode() {
-        runtime.tangentMode.toggle()
-        if runtime.tangentMode {
-            activeTangent = TangentCapture()
-        } else {
-            finishActiveTangent()
-        }
+        liveEmbeddingTask = nil
     }
 
     func togglePresentationMode() {
@@ -154,6 +264,7 @@ final class AppModel: ObservableObject {
     }
 
     func persistSettings() {
+        settings.applyUsabilityMigrations()
         do {
             try settingsStore.save(settings)
             audioEngine.update(settings: settings)
@@ -182,15 +293,10 @@ final class AppModel: ObservableObject {
             transcriptLines = Array(transcriptLines.suffix(12))
         }
 
-        if runtime.tangentMode || alignmentEngine?.mode == .parked || alignmentEngine?.mode == .searching {
-            appendToTangentIfNeeded(event)
-        }
-
         let embedding = requestLiveEmbeddingIfUseful()
         let decision = alignmentEngine?.ingest(
             event: event,
-            semanticEmbedding: embedding,
-            tangentMode: runtime.tangentMode
+            semanticEmbedding: embedding
         )
         if let decision {
             apply(decision)
@@ -199,6 +305,7 @@ final class AppModel: ObservableObject {
 
     private func requestLiveEmbeddingIfUseful() -> [Double]? {
         guard rollingFinalWords.count >= AlignmentTuning.semanticJumpMinimumWords,
+              structuralScript?.sentences.contains(where: { $0.embedding?.isEmpty == false }) == true,
               let openAIKey = credentials.value(for: .openAIAPIKey),
               liveEmbeddingTask == nil else { return nil }
         let text = rollingFinalWords.suffix(28).map(\.word).joined(separator: " ")
@@ -226,29 +333,6 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func appendToTangentIfNeeded(_ event: TranscriptionEvent) {
-        guard event.isFinal, !event.transcript.isEmpty else { return }
-        if activeTangent == nil {
-            activeTangent = TangentCapture()
-        }
-        var tangent = activeTangent ?? TangentCapture()
-        if !tangent.transcript.isEmpty {
-            tangent.transcript += " "
-        }
-        tangent.transcript += event.transcript
-        activeTangent = tangent
-    }
-
-    private func finishActiveTangent() {
-        guard var tangent = activeTangent, !tangent.transcript.isEmpty else {
-            activeTangent = nil
-            return
-        }
-        tangent.endedAt = Date()
-        tangentCaptures.insert(tangent, at: 0)
-        activeTangent = nil
-    }
-
     private func updateLibrary(script: StructuralScript, fileURL: URL?) {
         let title = fileURL?.deletingPathExtension().lastPathComponent
             ?? script.originalText.components(separatedBy: .newlines).first?.prefix(48).description
@@ -261,6 +345,50 @@ final class AppModel: ObservableObject {
             lastCursor: cursor
         ))
         try? libraryStore.save(library)
+    }
+
+    private func scriptText(from url: URL) throws -> String {
+        var encoding = String.Encoding.utf8
+        let raw = try String(contentsOf: url, usedEncoding: &encoding)
+        let fileExtension = url.pathExtension.lowercased()
+        if fileExtension == "md" || fileExtension == "markdown" {
+            return MarkdownScriptCleaner.plainText(from: raw)
+        }
+        return raw
+    }
+
+    private func applyDeepgramStatus(_ status: String) {
+        switch status {
+        case "Connecting to Deepgram":
+            runtime.listenState = .connecting
+            runtime.transcription = "Opening Deepgram stream"
+        case "Deepgram stream ready":
+            runtime.listenState = .ready
+            runtime.transcription = "Ready: speak now"
+        case "Deepgram stream configured":
+            if runtime.listenState == .connecting {
+                runtime.listenState = .ready
+            }
+            runtime.transcription = "Ready: speak now"
+        case "Speech started":
+            runtime.listenState = .hearingSpeech
+            runtime.transcription = "Hearing speech"
+        case "Utterance end":
+            runtime.listenState = .ready
+            runtime.transcription = "Ready for next line"
+        case "Disconnected":
+            if runtime.listenState != .idle {
+                runtime.listenState = .idle
+                runtime.transcription = "Mic off"
+            }
+        default:
+            if status.hasPrefix("Reconnecting") {
+                runtime.listenState = .connecting
+                runtime.transcription = status
+            } else {
+                runtime.transcription = status
+            }
+        }
     }
 
     private func installHotkeys() {
@@ -279,13 +407,22 @@ final class AppModel: ObservableObject {
 extension AppModel: AudioCaptureEngineDelegate {
     nonisolated func audioCaptureEngine(_ engine: AudioCaptureEngine, didCapturePCM16 data: Data) {
         Task { @MainActor in
-            self.deepgramClient.sendAudio(data)
+            let sent = self.deepgramClient.sendAudio(data)
+            if sent && !self.hasSentAudioInCurrentRun {
+                self.hasSentAudioInCurrentRun = true
+                if self.runtime.listenState == .ready || self.runtime.listenState == .connecting {
+                    self.runtime.listenState = .streamingAudio
+                    self.runtime.transcription = "Mic audio streaming"
+                }
+            }
         }
     }
 
     nonisolated func audioCaptureEngine(_ engine: AudioCaptureEngine, didFail error: Error) {
         Task { @MainActor in
             self.runtime.lastError = error.localizedDescription
+            self.runtime.listenState = .error
+            self.runtime.transcription = "Mic failed"
         }
     }
 }
@@ -296,8 +433,7 @@ extension AppModel: DeepgramStreamingClientDelegate {
             if let embedding = await self.pollLiveEmbeddingIfReady() {
                 let decision = self.alignmentEngine?.ingest(
                     event: event,
-                    semanticEmbedding: embedding,
-                    tangentMode: self.runtime.tangentMode
+                    semanticEmbedding: embedding
                 )
                 if let decision { self.apply(decision) }
             }
@@ -307,14 +443,17 @@ extension AppModel: DeepgramStreamingClientDelegate {
 
     nonisolated func deepgramClient(_ client: DeepgramStreamingClient, didChangeStatus status: String) {
         Task { @MainActor in
-            self.runtime.transcription = status
+            self.applyDeepgramStatus(status)
         }
     }
 
     nonisolated func deepgramClient(_ client: DeepgramStreamingClient, didFail error: Error) {
         Task { @MainActor in
+            self.audioEngine.stop()
+            self.deepgramClient.stop()
             self.runtime.lastError = error.localizedDescription
-            self.runtime.transcription = "Transcription error"
+            self.runtime.listenState = .error
+            self.runtime.transcription = "Stopped: transcription error"
         }
     }
 }

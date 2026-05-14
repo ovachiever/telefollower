@@ -52,6 +52,39 @@ final class AlignmentEngineTests: XCTestCase {
         XCTAssertEqual(decision.committedWordIndex, -1)
     }
 
+    func testOffScriptSpeechParksAndReturnAfterSkippedScriptJumpsAhead() throws {
+        let skippedWords = (1...48).map { "skippedsegment\($0)" }.joined(separator: " ")
+        let script = makeScript("Opening anchor starts here. \(skippedWords). Final destination arrives quickly now.")
+        let engine = AlignmentEngine(script: script)
+        let opening = engine.ingest(event: event("Opening anchor starts here"))
+        let offScript = engine.ingest(event: event("banana calendar purple coffee"))
+
+        XCTAssertEqual(offScript.committedWordIndex, opening.committedWordIndex)
+        XCTAssertEqual(offScript.mode, .parked)
+
+        let returnDecision = engine.ingest(event: event("Final destination arrives quickly"))
+        let target = try XCTUnwrap(script.words.first(where: { $0.normalized == "quickly" })?.id)
+
+        XCTAssertEqual(returnDecision.committedWordIndex, target)
+        XCTAssertEqual(returnDecision.mode, .tracking)
+        XCTAssertTrue(returnDecision.reason.contains("ahead phrase"))
+    }
+
+    func testInterimReturnAfterSkipMovesProvisionalCursorImmediately() throws {
+        let skippedWords = (1...48).map { "skippedsegment\($0)" }.joined(separator: " ")
+        let script = makeScript("Opening anchor starts here. \(skippedWords). Final destination arrives quickly now.")
+        let engine = AlignmentEngine(script: script)
+        let opening = engine.ingest(event: event("Opening anchor starts here"))
+        _ = engine.ingest(event: event("banana calendar purple coffee"))
+
+        let interim = engine.ingest(event: event("Final destination arrives quickly", isFinal: false))
+        let target = try XCTUnwrap(script.words.first(where: { $0.normalized == "quickly" })?.id)
+
+        XCTAssertEqual(interim.committedWordIndex, opening.committedWordIndex)
+        XCTAssertEqual(interim.provisionalWordIndex, target)
+        XCTAssertEqual(interim.mode, .tracking)
+    }
+
     private func makeScript(_ text: String) -> StructuralScript {
         let annotation = HeuristicScriptAnnotator().annotate(text)
         return ScriptStructureBuilder.build(
@@ -63,7 +96,7 @@ final class AlignmentEngineTests: XCTestCase {
         )
     }
 
-    private func event(_ text: String, confidence: Double = 0.96) -> TranscriptionEvent {
+    private func event(_ text: String, confidence: Double = 0.96, isFinal: Bool = true) -> TranscriptionEvent {
         let words = TextNormalizer.tokenize(text).enumerated().map { index, token in
             TranscriptWord(
                 word: token,
@@ -72,6 +105,6 @@ final class AlignmentEngineTests: XCTestCase {
                 confidence: confidence
             )
         }
-        return TranscriptionEvent(transcript: text, words: words, isFinal: true, speechFinal: true)
+        return TranscriptionEvent(transcript: text, words: words, isFinal: isFinal, speechFinal: isFinal)
     }
 }

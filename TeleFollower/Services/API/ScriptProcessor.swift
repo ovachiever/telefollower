@@ -9,6 +9,24 @@ final class ScriptProcessor {
         self.credentials = credentials
     }
 
+    func processFast(script text: String) -> StructuralScript {
+        let hash = Hashing.sha256Hex(text)
+        let annotation = HeuristicScriptAnnotator().annotate(text)
+        var structuralScript = ScriptStructureBuilder.build(
+            text: text,
+            contentHash: hash,
+            annotation: annotation,
+            provider: "local-heuristic",
+            degradedReason: nil
+        )
+        do {
+            try cacheStore.save(structuralScript)
+        } catch {
+            structuralScript.degradedReason = "Cache write failed: \(error.localizedDescription)"
+        }
+        return structuralScript
+    }
+
     func process(script text: String, settings: AppSettings) async -> StructuralScript {
         let hash = Hashing.sha256Hex(text)
         if let cached = cacheStore.cachedScript(for: hash), cached.version == StructuralScript.currentVersion {

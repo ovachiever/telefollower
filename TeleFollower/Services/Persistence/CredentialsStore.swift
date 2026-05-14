@@ -1,53 +1,61 @@
 import Foundation
-import Security
 
 enum CredentialKey: String, CaseIterable {
     case deepgramAPIKey = "DEEPGRAM_API_KEY"
     case openAIAPIKey = "OPENAI_API_KEY"
-
-    var keychainAccount: String { rawValue }
 }
 
 final class CredentialsStore {
-    private let service = "com.erik.telefollower"
+    private let fileURL: URL
+    private var cachedValues: [String: String]?
+
+    init(fileURL: URL = AppPaths.credentialsFile) {
+        self.fileURL = fileURL
+    }
 
     func value(for key: CredentialKey) -> String? {
-        if let stored = keychainValue(for: key), !stored.isEmpty {
+        if let stored = localValues()[key.rawValue], !stored.isEmpty {
             return stored
         }
-        return ProcessInfo.processInfo.environment[key.rawValue].flatMap { $0.isEmpty ? nil : $0 }
+        if let environment = ProcessInfo.processInfo.environment[key.rawValue], !environment.isEmpty {
+            return environment
+        }
+        return nil
     }
 
     func setValue(_ value: String, for key: CredentialKey) throws {
-        let data = Data(value.utf8)
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: key.keychainAccount
-        ]
-        SecItemDelete(query as CFDictionary)
-        guard !value.isEmpty else { return }
-        var addQuery = query
-        addQuery[kSecValueData as String] = data
-        let status = SecItemAdd(addQuery as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status), userInfo: [
-                NSLocalizedDescriptionKey: "Keychain write failed with status \(status)"
-            ])
+        var values = localValues()
+        if value.isEmpty {
+            values.removeValue(forKey: key.rawValue)
+        } else {
+            values[key.rawValue] = value
         }
+        try saveLocalValues(values)
     }
 
-    private func keychainValue(for key: CredentialKey) -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: key.keychainAccount,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess, let data = item as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+    private func localValues() -> [String: String] {
+        if let cachedValues {
+            return cachedValues
+        }
+        guard let data = try? Data(contentsOf: fileURL),
+              let decoded = try? JSONDecoder().decode(LocalCredentials.self, from: data) else {
+            cachedValues = [:]
+            return [:]
+        }
+        cachedValues = decoded.values
+        return decoded.values
     }
+
+    private func saveLocalValues(_ values: [String: String]) throws {
+        cachedValues = values
+        let payload = LocalCredentials(values: values)
+        let data = try JSONEncoder().encode(payload)
+        try data.write(to: fileURL, options: [.atomic])
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+    }
+
+}
+
+private struct LocalCredentials: Codable {
+    var values: [String: String]
 }

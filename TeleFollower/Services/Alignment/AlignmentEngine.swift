@@ -43,16 +43,10 @@ final class AlignmentEngine {
 
     func ingest(
         event: TranscriptionEvent,
-        semanticEmbedding: [Double]? = nil,
-        tangentMode: Bool = false
+        semanticEmbedding: [Double]? = nil
     ) -> AlignmentDecision {
         let previous = cursor.committedWordIndex
         let usefulWords = event.words.filter { $0.confidence >= AlignmentTuning.minimumUsefulWordConfidence }
-
-        if tangentMode {
-            parkedTranscript.append(contentsOf: usefulWords)
-            return hold(reason: "tangent mode", previous: previous, provisional: previous)
-        }
 
         if let rereadWord = LexicalAligner.backwardRereadMatch(
             transcriptWords: usefulWords,
@@ -70,7 +64,7 @@ final class AlignmentEngine {
         case .parked:
             return handleParked(words: usefulWords, event: event, semanticEmbedding: semanticEmbedding, previous: previous)
         case .searching:
-            return handleSearching(words: usefulWords, semanticEmbedding: semanticEmbedding, previous: previous)
+            return handleSearching(words: usefulWords, event: event, semanticEmbedding: semanticEmbedding, previous: previous)
         case .jumping:
             mode = .recovering
             recoveryMatches = 0
@@ -98,6 +92,10 @@ final class AlignmentEngine {
                 reason: lexical.reason,
                 previous: previous
             )
+        }
+
+        if let jump = jumpMatchDecision(words: words, event: event, previous: previous, reason: "back on script ahead") {
+            return jump
         }
 
         return parkIfNeeded(words: words, previous: previous, reason: "no structurally approved forward match")
@@ -141,6 +139,10 @@ final class AlignmentEngine {
             )
         }
 
+        if let jump = jumpMatchDecision(words: words, event: event, previous: previous, reason: "skipped out of group") {
+            return jump
+        }
+
         mode = .groupInterior
         return parkIfNeeded(words: words, previous: previous, reason: "inside group; markers alone ignored")
     }
@@ -170,15 +172,26 @@ final class AlignmentEngine {
                 previous: previous
             )
         }
+        if let jump = jumpMatchDecision(words: words, event: event, previous: previous, reason: "parked return ahead") {
+            return jump
+        }
         if Date().timeIntervalSince(lastAdvanceAt) >= AlignmentTuning.searchingAfterSeconds {
             mode = .searching
-            return handleSearching(words: words, semanticEmbedding: semanticEmbedding, previous: previous)
+            return handleSearching(words: words, event: event, semanticEmbedding: semanticEmbedding, previous: previous)
         }
         return hold(reason: "parked", previous: previous, provisional: cursor.provisionalWordIndex)
     }
 
-    private func handleSearching(words: [TranscriptWord], semanticEmbedding: [Double]?, previous: Int) -> AlignmentDecision {
+    private func handleSearching(
+        words: [TranscriptWord],
+        event: TranscriptionEvent,
+        semanticEmbedding: [Double]?,
+        previous: Int
+    ) -> AlignmentDecision {
         parkedTranscript.append(contentsOf: words)
+        if let jump = jumpMatchDecision(words: words, event: event, previous: previous, reason: "search return ahead") {
+            return jump
+        }
         if let semanticEmbedding {
             let wordCount = parkedTranscript.count
             let match = SemanticIndex(script: script).bestMatch(for: semanticEmbedding, wordCount: wordCount)
@@ -229,6 +242,30 @@ final class AlignmentEngine {
             return hold(reason: "recovery confirmed", previous: previous, provisional: cursor.provisionalWordIndex)
         }
         return hold(reason: "recovering; waiting for confirming words", previous: previous, provisional: cursor.provisionalWordIndex)
+    }
+
+    private func jumpMatchDecision(
+        words: [TranscriptWord],
+        event: TranscriptionEvent,
+        previous: Int,
+        reason: String
+    ) -> AlignmentDecision? {
+        guard let lexical = LexicalAligner.bestJumpMatch(
+            transcriptWords: words,
+            scriptWords: script.words,
+            cursorWordIndex: cursor.committedWordIndex
+        ) else { return nil }
+
+        mode = .tracking
+        recoveryMatches = 0
+        parkedTranscript.removeAll(keepingCapacity: true)
+        return move(
+            to: event.isFinal ? lexical.matchedScriptWordIndex : cursor.committedWordIndex,
+            provisional: lexical.matchedScriptWordIndex,
+            confidence: min(0.93, lexical.score),
+            reason: "\(reason): \(lexical.reason)",
+            previous: previous
+        )
     }
 
     private func verifiedGroupItem(from items: [StructuralItem], transcriptTokens: [String]) -> StructuralItem? {
@@ -283,7 +320,7 @@ final class AlignmentEngine {
     }
 
     private func parkIfNeeded(words: [TranscriptWord], previous: Int, reason: String) -> AlignmentDecision {
-        if !words.isEmpty, Date().timeIntervalSince(lastAdvanceAt) >= AlignmentTuning.parkedAfterSeconds {
+        if !words.isEmpty {
             mode = .parked
             parkedTranscript.append(contentsOf: words)
             return hold(reason: reason, previous: previous, provisional: cursor.provisionalWordIndex)
